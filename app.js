@@ -92,7 +92,9 @@ async function checkPythonApiHealth() {
     const resp = await fetch(`${apiBaseUrl}/api/health`, { method: "GET" });
     if (!resp.ok) return false;
     const data = await resp.json();
-    return data && data.status === "ok";
+    // Require the invoice API specifically — port 8001 may be occupied by the
+    // maintenance API from the sibling /1 project (same /api/health shape).
+    return data && data.status === "ok" && data.service === "omniparse-invoice-api";
   } catch (e) {
     return false;
   }
