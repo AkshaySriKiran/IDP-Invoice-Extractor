@@ -1,0 +1,12 @@
+{
+  "version": "2.0-invoices",
+  "categories": {
+    "Invoice": {
+      "keywords": [
+        "invoice", "commercial invoice", "vat", "subtotal", "grand total", "amount due",
+        "purchase order", "po number", "waybill", "bill to", "ship to", "payment",
+        "naira", "ngn", "usd", "bank", "account", "ago", "pms", "fuel", "salary", "advance"
+      ]
+    }
+  }
+}

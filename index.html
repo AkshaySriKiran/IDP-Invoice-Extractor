@@ -1,0 +1,560 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IDP – Invoice Manual Review</title>
+  <meta name="description" content="IDP – Invoice / AP line-item extractor. Parse PDF, TXT, and scanned invoices offline using Gemini or local Ollama.">
+  
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  
+  <link rel="stylesheet" href="styles.css?v=12">
+
+  <!-- Apply saved theme before paint to avoid dark/light flash -->
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("idp_theme");
+        var theme = (saved === "light" || saved === "dark") ? saved : "light";
+        document.documentElement.setAttribute("data-theme", theme);
+      } catch (e) {
+        document.documentElement.setAttribute("data-theme", "light");
+      }
+    })();
+  </script>
+
+  <script src="https://unpkg.com/lucide@0.460.0"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+  <div class="glow-orb orb-1"></div>
+  <div class="glow-orb orb-2"></div>
+  <div class="glow-orb orb-3"></div>
+
+  <div class="app-container review-layout">
+    <header class="app-header review-header">
+      <div class="header-logo">
+        <div class="logo-icon">
+          <i data-lucide="receipt"></i>
+        </div>
+        <div class="logo-text">
+          <h1>IDP</h1>
+          <p>Invoice Extraction</p>
+        </div>
+        <span class="mode-badge">Manual Review</span>
+      </div>
+      <div class="header-status">
+        <div class="status-indicator">
+          <span class="pulse"></span>
+          <span class="status-label">Checking API...</span>
+        </div>
+        <button type="button" class="header-icon-btn" id="btn-open-settings" title="AI Engine Settings">
+          <i data-lucide="sliders"></i>
+          <span>Settings</span>
+        </button>
+        <button type="button" class="header-icon-btn" id="btn-open-chat" title="AI Invoice Copilot">
+          <i data-lucide="sparkles"></i>
+          <span>Copilot</span>
+        </button>
+        <button type="button" class="theme-toggle-btn" id="theme-toggle-btn" title="Switch to dark mode" aria-label="Toggle light and dark mode">
+          <i data-lucide="sun" class="theme-icon-sun"></i>
+          <i data-lucide="moon" class="theme-icon-moon"></i>
+          <span class="theme-toggle-label" id="theme-toggle-label">Dark</span>
+        </button>
+        <div class="active-doc-badge" id="active-doc-name" style="border-color: hsla(0, 85%, 60%, 0.3); color: hsl(0, 85%, 65%); background: hsla(0, 85%, 60%, 0.05);">
+          <i data-lucide="file-warning"></i>
+          <span>No Document Loaded</span>
+        </div>
+        <button class="btn btn-primary" id="export-btn">
+          <i data-lucide="file-spreadsheet"></i>
+          <span>Export</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="app-main review-workspace">
+      <!-- Page thumbnails (PDF / image previews) -->
+      <aside class="thumb-rail" id="thumb-rail" aria-label="Document pages">
+        <div class="thumb-rail-header">
+          <div class="thumb-doc-icon"><i data-lucide="file-text"></i></div>
+          <div class="thumb-doc-meta">
+            <span class="thumb-doc-name" id="thumb-doc-name" title="No document">No document</span>
+            <span class="thumb-doc-pages" id="thumb-doc-pages">—</span>
+          </div>
+        </div>
+        <div class="thumb-list" id="thumb-list">
+          <div class="thumb-empty">Upload an invoice to preview pages</div>
+        </div>
+        <div class="thumb-rail-footer">
+          <span>Docs: <strong id="thumb-docs-count">0</strong></span>
+          <span>Pages: <strong id="thumb-pages-count">0</strong></span>
+        </div>
+      </aside>
+
+      <!-- Document viewer -->
+      <section class="viewer-panel" id="drop-zone">
+        <input type="file" id="file-input" accept=".pdf,.txt,.jpg,.jpeg,.png" style="display: none;">
+
+        <div class="viewer-toolbar">
+          <div class="viewer-toolbar-left">
+            <button type="button" class="viewer-tool-btn" id="browse-btn" title="Upload invoice">
+              <i data-lucide="upload"></i>
+              <span>Upload</span>
+            </button>
+            <div class="viewer-divider"></div>
+            <button type="button" class="viewer-tool-btn" id="viewer-prev-page" title="Previous page" disabled>
+              <i data-lucide="chevron-left"></i>
+            </button>
+            <span class="viewer-page-label" id="viewer-page-label">—</span>
+            <button type="button" class="viewer-tool-btn" id="viewer-next-page" title="Next page" disabled>
+              <i data-lucide="chevron-right"></i>
+            </button>
+          </div>
+          <div class="viewer-toolbar-right">
+            <button type="button" class="viewer-tool-btn" id="viewer-zoom-out" title="Zoom out" disabled>
+              <i data-lucide="minus"></i>
+            </button>
+            <span class="viewer-zoom-label" id="viewer-zoom-label">100%</span>
+            <button type="button" class="viewer-tool-btn" id="viewer-zoom-in" title="Zoom in" disabled>
+              <i data-lucide="plus"></i>
+            </button>
+            <button type="button" class="viewer-tool-btn" id="viewer-fit-width" title="Fit width" disabled>
+              <i data-lucide="maximize-2"></i>
+            </button>
+            <button type="button" class="viewer-tool-btn" id="viewer-rotate" title="Rotate" disabled>
+              <i data-lucide="rotate-cw"></i>
+            </button>
+          </div>
+        </div>
+
+        <div class="viewer-stage" id="viewer-stage">
+          <div class="viewer-empty" id="viewer-empty">
+            <div class="upload-icon-wrapper">
+              <i data-lucide="upload-cloud" class="upload-icon"></i>
+            </div>
+            <h3>Upload Invoice Document</h3>
+            <p class="upload-subtext">Drag & drop a PDF, image, or TXT invoice here, or <span class="browse-link" id="browse-link">browse files</span></p>
+            <p class="upload-formats">Supported: PDF, JPG, PNG, TXT (Max 50MB)</p>
+
+            <div class="page-range-row" id="page-range-row" onclick="event.stopPropagation()">
+              <div class="page-range-field">
+                <label for="page-range-start">From Page</label>
+                <input type="number" id="page-range-start" min="1" placeholder="1" class="settings-input">
+              </div>
+              <span class="page-range-sep">&ndash;</span>
+              <div class="page-range-field">
+                <label for="page-range-end">To Page</label>
+                <input type="number" id="page-range-end" min="1" placeholder="Last" class="settings-input">
+              </div>
+              <p class="page-range-hint">PDF only. Leave blank to parse all pages.</p>
+            </div>
+          </div>
+
+          <div class="viewer-canvas-wrap" id="viewer-canvas-wrap" hidden>
+            <canvas id="viewer-canvas"></canvas>
+            <img id="viewer-image" alt="Invoice preview" hidden>
+            <pre id="viewer-text" class="viewer-text-preview" hidden></pre>
+          </div>
+        </div>
+
+        <div class="progress-overlay" id="progress-overlay">
+          <div class="spinner"></div>
+          <h4 id="progress-title">Extracting Invoice Text...</h4>
+          <div class="progress-bar-container">
+            <div class="progress-bar-fill" id="progress-fill"></div>
+          </div>
+          <p class="progress-subtext" id="progress-status">Initializing PDF.js scraper...</p>
+          <button class="btn btn-danger" id="cancel-extract-btn" style="margin-top: 1rem; padding: 0.4rem 1rem; display: flex; align-items: center; gap: 0.5rem; border-radius: 8px;">
+            <i data-lucide="x-circle"></i>
+            <span>Cancel Extraction</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- Verification form — ABBYY-style extracted data -->
+      <aside class="verify-panel" aria-label="Invoice field verification">
+        <div class="verify-header">
+          <div class="verify-header-top">
+            <h2>Extracted Data</h2>
+            <div class="to-check-badge" title="Invoice lines extracted">
+              <span class="to-check-label">To Check</span>
+              <strong id="count-invoices">0</strong>
+            </div>
+          </div>
+          <div class="verify-stats-row">
+            <span><i data-lucide="building-2"></i> Vendors <strong id="count-vendors">0</strong></span>
+            <span><i data-lucide="file-text"></i> Invoices <strong id="count-invoice-docs">0</strong></span>
+            <button type="button" class="errors-pill" id="errors-pill" title="Fields needing review">
+              Errors <span id="error-count">0</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="verify-form-scroll" id="verify-form-scroll">
+          <form class="verify-form" id="verify-form" autocomplete="off" onsubmit="return false;">
+            <div class="verify-field" data-field="invoice_number">
+              <label for="vf-invoice_number"><span class="req">*</span> Invoice Number</label>
+              <input type="text" id="vf-invoice_number" data-col="invoice_number" class="verify-input" placeholder="">
+            </div>
+
+            <div class="verify-field" data-field="company_code">
+              <label for="vf-company_code"><span class="req">*</span> Company Code</label>
+              <div class="verify-input-with-icon">
+                <input type="text" id="vf-company_code" data-col="company_code" class="verify-input" placeholder="">
+                <i data-lucide="search" class="verify-lookup"></i>
+              </div>
+            </div>
+
+            <details class="verify-group" open>
+              <summary class="verify-group-summary">Business Unit</summary>
+              <div class="verify-group-body">
+                <div class="verify-field" data-field="business_unit">
+                  <label for="vf-business_unit">Name</label>
+                  <div class="verify-input-with-icon">
+                    <input type="text" id="vf-business_unit" data-col="business_unit" class="verify-input" placeholder="">
+                    <i data-lucide="search" class="verify-lookup"></i>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div class="verify-field" data-field="invoice_date">
+              <label for="vf-invoice_date"><span class="req">*</span> Invoice Date</label>
+              <input type="text" id="vf-invoice_date" data-col="invoice_date" class="verify-input" placeholder="DD/MM/YYYY">
+            </div>
+
+            <details class="verify-group" open>
+              <summary class="verify-group-summary">Vendor</summary>
+              <div class="verify-group-body">
+                <div class="verify-field" data-field="vendor_name">
+                  <label for="vf-vendor_name">Name</label>
+                  <div class="verify-input-with-icon">
+                    <input type="text" id="vf-vendor_name" data-col="vendor_name" class="verify-input" placeholder="">
+                    <i data-lucide="search" class="verify-lookup"></i>
+                  </div>
+                  <span class="verify-chip" id="vendor-verify-chip" hidden>verification</span>
+                </div>
+                <div class="verify-field" data-field="vendor_address">
+                  <label for="vf-vendor_address">Address</label>
+                  <textarea id="vf-vendor_address" data-col="vendor_address" class="verify-input verify-textarea" rows="3" placeholder=""></textarea>
+                </div>
+                <div class="verify-field" data-field="vendor_country">
+                  <label for="vf-vendor_country">Country</label>
+                  <input type="text" id="vf-vendor_country" data-col="vendor_country" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="vendor_id">
+                  <label for="vf-vendor_id">ID</label>
+                  <div class="verify-input-with-icon">
+                    <input type="text" id="vf-vendor_id" data-col="vendor_id" class="verify-input" placeholder="">
+                    <i data-lucide="search" class="verify-lookup"></i>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <div class="verify-field" data-field="grand_total">
+              <label for="vf-grand_total"><span class="req">*</span> Total</label>
+              <input type="text" id="vf-grand_total" data-col="grand_total" class="verify-input" placeholder="">
+            </div>
+
+            <div class="verify-field" data-field="currency">
+              <label for="vf-currency">Currency</label>
+              <input type="text" id="vf-currency" data-col="currency" class="verify-input" placeholder="">
+            </div>
+
+            <details class="verify-group" open>
+              <summary class="verify-group-summary">
+                Purchase Order
+                <span class="verify-count-badge" id="po-count-badge">0</span>
+              </summary>
+              <div class="verify-group-body">
+                <div class="verify-field" data-field="po_number">
+                  <label for="vf-po_number"><span class="req">*</span> Order Number</label>
+                  <div class="verify-input-with-icon">
+                    <input type="text" id="vf-po_number" data-col="po_number" class="verify-input" placeholder="">
+                    <i data-lucide="search" class="verify-lookup"></i>
+                  </div>
+                </div>
+                <button type="button" class="verify-add-link" id="btn-add-po-item">
+                  <i data-lucide="plus"></i> Add 'Purchase Order' item
+                </button>
+              </div>
+            </details>
+
+            <div class="verify-field" data-field="lookup_po">
+              <label for="vf-lookup_po">LookUpPO</label>
+              <div class="verify-input-with-icon">
+                <input type="text" id="vf-lookup_po" data-col="lookup_po" class="verify-input" placeholder="">
+                <i data-lucide="search" class="verify-lookup"></i>
+              </div>
+              <span class="verify-chip" id="lookup-po-chip" hidden>verification</span>
+            </div>
+
+            <div class="verify-field" data-field="grn">
+              <label for="vf-grn"><span class="req">*</span> GRN</label>
+              <div class="verify-input-with-icon">
+                <input type="text" id="vf-grn" data-col="grn" class="verify-input" placeholder="">
+                <i data-lucide="search" class="verify-lookup"></i>
+              </div>
+            </div>
+
+            <div class="verify-field" data-field="grn_total">
+              <label for="vf-grn_total"><span class="req">*</span> GRN Total</label>
+              <div class="verify-input-with-icon">
+                <input type="text" id="vf-grn_total" data-col="grn_total" class="verify-input" placeholder="">
+                <i data-lucide="search" class="verify-lookup"></i>
+              </div>
+            </div>
+
+            <div class="verify-field" data-field="posting_date">
+              <label for="vf-posting_date"><span class="req">*</span> Posting Date</label>
+              <input type="text" id="vf-posting_date" data-col="posting_date" class="verify-input" placeholder="YYYY-MM-DD">
+            </div>
+
+            <details class="verify-group">
+              <summary class="verify-group-summary">Invoice Type</summary>
+              <div class="verify-group-body">
+                <div class="verify-field" data-field="invoice_type">
+                  <label for="vf-invoice_type">Type</label>
+                  <input type="text" id="vf-invoice_type" data-col="invoice_type" class="verify-input" placeholder="e.g. Standard / Credit">
+                </div>
+              </div>
+            </details>
+
+            <div class="verify-line-items-label">
+              <span class="verify-section-accent">Line Items</span>
+              <span class="verify-table-meta" id="line-items-table-meta">
+                <i data-lucide="table-2"></i> Table <span id="line-items-dims">0 × 7</span>
+              </span>
+            </div>
+          </form>
+
+          <div class="line-items-block" id="line-items-drawer">
+            <div class="line-items-toolbar">
+              <div class="filter-tabs" id="filter-tabs" style="display: none;"></div>
+              <div class="grid-search-bar compact">
+                <i data-lucide="search" class="search-icon"></i>
+                <input type="text" id="grid-search" placeholder="Filter lines...">
+              </div>
+            </div>
+            <div class="grid-container compact-grid">
+              <table class="data-table" id="invoices-table">
+                <thead>
+                  <tr id="invoices-table-headers">
+                    <th style="width: 40px;">ID</th>
+                    <th style="width: 120px;">Description</th>
+                    <th style="width: 55px;">Qty</th>
+                    <th style="width: 70px;">Price</th>
+                    <th style="width: 75px;">Amount</th>
+                    <th style="width: 50px;">Pg</th>
+                    <th style="width: 40px;"></th>
+                  </tr>
+                </thead>
+                <tbody id="invoices-table-body"></tbody>
+              </table>
+              <div class="table-empty-state compact-empty" id="table-empty" style="display: none;">
+                <i data-lucide="folder-open" class="empty-icon"></i>
+                <h3>No invoice lines</h3>
+                <p>Upload an invoice to extract line items.</p>
+              </div>
+            </div>
+            <div class="grid-footer compact-footer">
+              <button class="btn btn-secondary" id="add-row-btn">
+                <i data-lucide="plus"></i>
+                <span>Add Line</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="verify-form verify-form-tail">
+            <details class="verify-group" open>
+              <summary class="verify-group-summary accent">Review Decision</summary>
+              <div class="verify-group-body review-decision-box">
+                <label class="review-check">
+                  <input type="checkbox" id="vf-decision-approved" name="review_decision">
+                  <span>Approved</span>
+                </label>
+                <label class="review-check">
+                  <input type="checkbox" id="vf-decision-reject" name="review_decision">
+                  <span>Reject</span>
+                </label>
+              </div>
+            </details>
+
+            <div class="verify-field" data-field="notes">
+              <label for="vf-notes">Comment</label>
+              <textarea id="vf-notes" data-col="notes" class="verify-input verify-textarea" rows="3" placeholder=""></textarea>
+            </div>
+
+            <!-- Keep remaining extracted AP fields available further down -->
+            <details class="verify-group">
+              <summary class="verify-group-summary">More Fields</summary>
+              <div class="verify-group-body">
+                <div class="verify-field" data-field="due_date">
+                  <label for="vf-due_date">Due Date</label>
+                  <input type="text" id="vf-due_date" data-col="due_date" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="buyer_name">
+                  <label for="vf-buyer_name">Buyer / Customer</label>
+                  <input type="text" id="vf-buyer_name" data-col="buyer_name" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="reference_no">
+                  <label for="vf-reference_no">Ref / Waybill</label>
+                  <input type="text" id="vf-reference_no" data-col="reference_no" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="project_context">
+                  <label for="vf-project_context">Rig / Well / Job</label>
+                  <input type="text" id="vf-project_context" data-col="project_context" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="vat_amount">
+                  <label for="vf-vat_amount">VAT</label>
+                  <input type="text" id="vf-vat_amount" data-col="vat_amount" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="payment_terms">
+                  <label for="vf-payment_terms">Payment Terms</label>
+                  <input type="text" id="vf-payment_terms" data-col="payment_terms" class="verify-input" placeholder="">
+                </div>
+                <div class="verify-field" data-field="bank_details">
+                  <label for="vf-bank_details">Bank / Account</label>
+                  <textarea id="vf-bank_details" data-col="bank_details" class="verify-input verify-textarea" rows="2" placeholder=""></textarea>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Settings drawer -->
+  <div class="drawer-backdrop" id="settings-backdrop" hidden></div>
+  <aside class="side-drawer" id="settings-drawer" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="card-title">
+        <i data-lucide="sliders" class="accent-icon"></i>
+        <h2>AI Parsing Engine</h2>
+      </div>
+      <button type="button" class="drawer-close" id="btn-close-settings" aria-label="Close settings">
+        <i data-lucide="x"></i>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div class="settings-header-badge" id="ollama-status-badge">
+        <span class="status-dot offline"></span>
+        <span class="status-text">Engine Idle</span>
+      </div>
+      <div class="settings-body">
+        <div class="form-group">
+          <label for="engine-mode">Extraction Engine Mode</label>
+          <select id="engine-mode" class="settings-select">
+            <option value="gemini" selected>Gemini API (Cloud, Fast + Vision)</option>
+            <option value="ollama">Ollama (Local, Intelligent)</option>
+          </select>
+        </div>
+        
+        <div class="form-group" id="parse-strategy-group">
+          <label for="parse-strategy">Parse Strategy</label>
+          <select id="parse-strategy" class="settings-select">
+            <option value="native">Native Text (Fast)</option>
+            <option value="ocr" selected>OCR Vision (Scanned / Handwritten)</option>
+          </select>
+        </div>
+        
+        <div id="ollama-settings-group" style="display: none;">
+          <div class="form-group">
+            <label for="ollama-url">Ollama API Endpoint</label>
+            <input type="text" id="ollama-url" value="http://localhost:11434" class="settings-input" placeholder="e.g. http://localhost:11434">
+            <p style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">Any Ollama-compatible server works here, including local engines like NoLlama.</p>
+          </div>
+          <div class="form-row">
+            <div class="form-group" style="flex: 1;">
+              <label for="ollama-model-select">Active Ollama Model</label>
+              <select id="ollama-model-select" class="settings-select"></select>
+              <input type="text" id="ollama-model-input" class="settings-input" style="display: none;" placeholder="Or type model name manually...">
+            </div>
+            <button type="button" class="btn btn-secondary" id="btn-test-ollama" style="align-self: flex-end; height: 38px; margin-bottom: 0px; margin-left: 8px; border-radius: 8px;">
+              <i data-lucide="refresh-cw"></i>
+              <span>Sync</span>
+            </button>
+          </div>
+          <div class="ollama-info" id="ollama-info-text">
+            Ollama not verified. Click "Sync" to check local models.
+          </div>
+        </div>
+
+        <div id="gemini-settings-group" style="display: none;">
+          <div class="form-group">
+            <label for="gemini-api-key">Gemini API Key</label>
+            <div class="form-row" style="gap: 8px; align-items: flex-end;">
+              <input type="password" id="gemini-api-key" class="settings-input" placeholder="Paste key here (never commit keys)" autocomplete="off" spellcheck="false" style="flex: 1;">
+              <button type="button" class="btn btn-secondary" id="btn-clear-gemini-key" title="Remove key from this browser" style="height: 38px; border-radius: 8px; white-space: nowrap;">
+                <i data-lucide="key-round"></i>
+                <span>Clear</span>
+              </button>
+            </div>
+            <p style="font-size: 0.72rem; color: var(--text-muted); margin-top: 2px;">Use a Google AI Studio key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color: var(--accent-cyan);">aistudio.google.com/apikey</a>. Saved in this browser only.</p>
+          </div>
+          <div class="form-row">
+            <div class="form-group" style="flex: 1;">
+              <label for="gemini-model-select">Gemini Model</label>
+              <select id="gemini-model-select" class="settings-select">
+                <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite — cheaper / faster</option>
+                <option value="gemini-3.5-flash" selected>gemini-3.5-flash — best for dense & scanned invoices</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btn-test-gemini" style="align-self: flex-end; height: 38px; margin-bottom: 0px; margin-left: 8px; border-radius: 8px;">
+              <i data-lucide="refresh-cw"></i>
+              <span>Verify Key</span>
+            </button>
+          </div>
+          <div class="ollama-info" id="gemini-info-text">
+            Gemini not verified. Click "Verify Key" to test the connection.
+          </div>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Copilot drawer -->
+  <div class="drawer-backdrop" id="chat-backdrop" hidden></div>
+  <aside class="side-drawer chat-drawer" id="chat-drawer" aria-hidden="true">
+    <div class="drawer-header">
+      <div class="card-title">
+        <i data-lucide="sparkles" class="accent-icon"></i>
+        <h2>AI Invoice Copilot</h2>
+      </div>
+      <button type="button" class="drawer-close" id="btn-close-chat" aria-label="Close copilot">
+        <i data-lucide="x"></i>
+      </button>
+    </div>
+    <div class="chat-container">
+      <div class="chat-messages" id="chat-messages">
+        <div class="chat-message assistant">
+          <div class="msg-avatar"><i data-lucide="bot"></i></div>
+          <div class="msg-content">
+            <p>Welcome! Upload an <strong>invoice</strong> to extract AP line items, then verify fields in the right panel.</p>
+            <p>Ask about vendor, PO, totals, VAT, or line descriptions here.</p>
+          </div>
+        </div>
+      </div>
+      <form class="chat-input-area" id="chat-form">
+        <input type="text" id="chat-input" placeholder="Ask about this invoice (vendor, PO, amounts…)" required autocomplete="off">
+        <button type="submit" class="send-btn" title="Send Question">
+          <i data-lucide="send"></i>
+        </button>
+      </form>
+    </div>
+  </aside>
+
+  <script>
+    window.addEventListener('DOMContentLoaded', () => {
+      lucide.createIcons();
+    });
+  </script>
+  
+  <script src="app.js?v=15"></script>
+</body>
+</html>
