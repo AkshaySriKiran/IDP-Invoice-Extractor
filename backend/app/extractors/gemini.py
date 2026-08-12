@@ -11,7 +11,7 @@ from .prompts import build_extraction_prompt
 
 def normalize_gemini_model(model_name: str) -> str:
     name = (model_name or "").strip().replace("models/", "")
-    return name or "gemini-3.5-flash"
+    return name or "gemini-3.6-flash"
 
 
 async def run_gemini_extractor(
@@ -25,7 +25,7 @@ async def run_gemini_extractor(
     mime_type: str = "image/jpeg",
     learned_patterns: list[dict[str, Any]] | None = None,
     timeout_s: float = 180.0,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     if not api_key or not api_key.strip():
         raise ValueError("Gemini API key is required.")
 

@@ -10,6 +10,12 @@ if (typeof pdfjsLib !== 'undefined') {
 
 // Invoice line-item registry (AP / commercial documents)
 let invoicesRegistry = [];
+let extractionQualityMetrics = {
+  pageSamples: [],
+  ocrConfidence: null,
+  modelAccuracy: null,
+  pagesProcessed: 0
+};
 
 // Document storage for contextual searches
 let loadedPages = [];
@@ -106,7 +112,7 @@ async function extractViaPythonApi(file) {
   form.append("engine", engineMode === "ollama" ? "ollama" : "gemini");
   form.append("parse_strategy", parseStrategy === "native" ? "native" : "ocr");
   form.append("gemini_api_key", geminiApiKey || "");
-  form.append("gemini_model", geminiModel || "gemini-3.5-flash");
+  form.append("gemini_model", geminiModel || "gemini-3.6-flash");
   form.append("ollama_url", ollamaUrl || "http://localhost:11434");
   form.append("ollama_model", ollamaModel || "");
 
@@ -186,6 +192,9 @@ function applyApiExtractResult(result, file) {
   );
   renderGrid();
   syncVerifyFormFromRegistry();
+  normalizeInvoiceRegistry(file.name);
+  applyApiQualityMetrics(meta);
+  appendExtractionQualityMessage();
   isExtracting = false;
 }
 
@@ -205,6 +214,7 @@ const fileInput = document.getElementById("file-input");
 const browseBtn = document.getElementById("browse-btn");
 const pageRangeStartInput = document.getElementById("page-range-start");
 const pageRangeEndInput = document.getElementById("page-range-end");
+const viewerPageRange = document.getElementById("viewer-page-range");
 const progressOverlay = document.getElementById("progress-overlay");
 const progressFill = document.getElementById("progress-fill");
 const progressTitle = document.getElementById("progress-title");
@@ -277,12 +287,10 @@ function saveOllamaSettings() {
 // this browser's localStorage (not committed to git). Anyone with the page can still see the key
 // in DevTools/network — for public deploys, proxy through a backend instead.
 let geminiApiKey = "";
-let geminiModel = "gemini-3.5-flash"; // Best active Flash for dense/scanned invoices
+let geminiModel = "gemini-3.6-flash"; // Bogel scanned invoices — best multimodal Flash
 
 const GEMINI_SETTINGS_KEY = "omniparse_gemini_settings";
-const GEMINI_FALLBACK_MODEL = "gemini-3.5-flash";
-// Keep the dropdown short: one cheap active model + one best Flash model.
-// (Gemini 1.5 is shut down — Flash-Lite is the current cheap replacement.)
+const GEMINI_FALLBACK_MODEL = "gemini-3.6-flash";
 const GEMINI_RECOMMENDED_MODELS = [
   {
     id: "gemini-3.1-flash-lite",
@@ -290,7 +298,11 @@ const GEMINI_RECOMMENDED_MODELS = [
   },
   {
     id: "gemini-3.5-flash",
-    label: "gemini-3.5-flash — best for dense & scanned invoices"
+    label: "gemini-3.5-flash — previous Flash"
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "gemini-3.6-flash — best for Bogel scanned invoices (Recommended)"
   }
 ];
 const RETIRED_GEMINI_MODEL_PATTERNS = [
@@ -366,7 +378,8 @@ function populateGeminiModelSelect(availableModelIds, preferredModelId) {
   const optionIds = Array.from(geminiModelInput.options).map(o => o.value);
   let selected = optionIds.includes(preferred) ? preferred : null;
   if (!selected) {
-    selected = optionIds.find(id => id === "gemini-3.5-flash")
+    selected = optionIds.find(id => id === "gemini-3.6-flash")
+      || optionIds.find(id => id === "gemini-3.5-flash")
       || optionIds.find(id => id === "gemini-3.1-flash-lite")
       || optionIds[0];
   }
@@ -572,6 +585,73 @@ async function fetchManifest() {
 }
 fetchManifest();
 
+let bogelExtractionHints = null;
+
+async function loadBogelHints() {
+  if (bogelExtractionHints) return bogelExtractionHints;
+  try {
+    const resp = await fetch("bogel_extraction_hints.json");
+    if (resp.ok) {
+      bogelExtractionHints = await resp.json();
+    }
+  } catch (e) {
+    console.warn("Could not load bogel_extraction_hints.json", e);
+  }
+  return bogelExtractionHints;
+}
+
+function inferBogelDocumentType(fileName) {
+  const name = String(fileName || "").toLowerCase();
+  const map = (bogelExtractionHints && bogelExtractionHints.filename_type_map) || {};
+  for (const [key, label] of Object.entries(map)) {
+    if (name.includes(key)) return label;
+  }
+  return "";
+}
+
+function normalizeInvoiceRegistry(fileName) {
+  if (!invoicesRegistry.length) return;
+
+  const mergeFields = (bogelExtractionHints && bogelExtractionHints.header_merge_fields) || HEADER_FIELD_COLS;
+  mergeFields.forEach(col => {
+    const donor = invoicesRegistry.find(r => !isBlankOrNA(r[col]));
+    if (!donor) return;
+    const val = donor[col];
+    invoicesRegistry.forEach(r => {
+      if (isBlankOrNA(r[col])) r[col] = val;
+    });
+  });
+
+  const head = invoicesRegistry[0];
+  const docType = inferBogelDocumentType(fileName || currentPreviewFileName);
+  if (docType) {
+    invoicesRegistry.forEach(r => {
+      if (isBlankOrNA(r.invoice_type)) r.invoice_type = docType;
+    });
+  }
+
+  const derived = (bogelExtractionHints && bogelExtractionHints.derived_fields) || {};
+  if (derived.lookup_po_from_po_number && isBlankOrNA(head.lookup_po) && !isBlankOrNA(head.po_number)) {
+    invoicesRegistry.forEach(r => {
+      if (isBlankOrNA(r.lookup_po)) r.lookup_po = head.po_number;
+    });
+  }
+  if (derived.posting_date_from_invoice_date && isBlankOrNA(head.posting_date) && !isBlankOrNA(head.invoice_date)) {
+    invoicesRegistry.forEach(r => {
+      if (isBlankOrNA(r.posting_date)) r.posting_date = head.invoice_date;
+    });
+  }
+
+  const fn = String(fileName || currentPreviewFileName || "").toLowerCase();
+  if (/fuel|ago|pms/.test(fn)) {
+    invoicesRegistry.forEach(r => {
+      if (isBlankOrNA(r.currency) && (!isBlankOrNA(r.grand_total) || !isBlankOrNA(r.line_amount))) {
+        r.currency = "NGN";
+      }
+    });
+  }
+}
+
 // Settings DOM Elements
 const engineModeSelect = document.getElementById("engine-mode");
 const ollamaSettingsGroup = document.getElementById("ollama-settings-group");
@@ -686,7 +766,10 @@ if (btnClearGeminiKey) {
 if (cancelExtractBtn) {
   cancelExtractBtn.addEventListener("click", () => {
     abortExtraction = true;
-    appendChatSystemMessage("Extraction cancel requested. Halting parser...");
+    isExtracting = false;
+    if (progressOverlay) progressOverlay.classList.remove("active");
+    if (progressFill) progressFill.style.width = "0%";
+    appendChatSystemMessage("Extraction cancelled. You can upload another document.");
   });
 }
 
@@ -831,7 +914,7 @@ async function syncGemini() {
         (savedGeminiSettings && savedGeminiSettings.apiKey === geminiApiKey) ? savedGeminiSettings.model : null
       );
       const availableIds = usableModels.map(m => m.name.replace(/^models\//, ""));
-      populateGeminiModelSelect(availableIds, rememberedModel || geminiModel || "gemini-3.5-flash");
+      populateGeminiModelSelect(availableIds, rememberedModel || geminiModel || "gemini-3.6-flash");
     }
 
     updateOllamaStatus("online", "Connected", "success");
@@ -1106,6 +1189,7 @@ Output ONLY the transcribed text. Absolutely NO conversational text or descripti
 // Builds the shared invoice extraction prompt used by every LLM backend.
 function buildExtractionPrompt(text, docName) {
   const isOcrVision = /OCR VISION EXTRACTION/i.test(String(text || ""));
+  const bogelSection = (bogelExtractionHints && bogelExtractionHints.prompt_section) || "";
   let systemPrompt = `You are an expert AP / commercial invoice parser for oil & gas and industrial operations.
 Your task is to analyze the scanned invoice / commercial document below and extract only what is actually printed or written on the document.
 
@@ -1149,8 +1233,17 @@ Prefer completeness of real line rows. Do NOT invent values.
 
 Response MUST be strictly valid JSON (and only JSON).
 
+CONFIDENCE METRICS (required):
+Include a top-level "metrics" object assessing this page:
+- ocr_confidence (0-100): How clearly you could read the document — scan quality, blur, handwriting legibility, cropping. Use 90+ for crisp digital text, 70-89 for readable scans, 50-69 for noisy/partial, below 50 for very poor.
+- model_accuracy (0-100): Your confidence that extracted field values match what is actually printed — penalize guessed or uncertain values. Empty fields do not reduce this score.
+
 Example Output Structure:
 {
+  "metrics": {
+    "ocr_confidence": 82,
+    "model_accuracy": 91
+  },
   "invoices": [
     {
       "vendor_name": "EXAMPLE_VENDOR_DO_NOT_COPY",
@@ -1185,7 +1278,14 @@ Example Output Structure:
   ]
 }`;
 
-  systemPrompt += `\n\n${learnedPatterns.length > 0 ? 
+  if (bogelSection) {
+    systemPrompt += `\n\n${bogelSection}`;
+  }
+  if (docName) {
+    systemPrompt += `\n\nDocument file name (type hint): ${docName}`;
+  }
+
+  systemPrompt += `\n\n${learnedPatterns.length > 0 ?
   `CRITICAL LEARNING EXAMPLES:\nThe user has manually corrected past invoice extractions. You MUST strongly weigh these learned patterns when deciding how to extract and format data:\n${JSON.stringify(learnedPatterns, null, 2)}` 
   : ""}
 
@@ -1346,13 +1446,102 @@ function parseModelJsonResponse(rawResponseText) {
 }
 
 // Parses/normalizes LLM JSON into invoice line rows (map, quality filter, grounding).
+function clampPct(value) {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return null;
+  return Math.max(0, Math.min(100, Math.round(num)));
+}
+
+function computeGroundingAccuracy(rows, sourceText) {
+  const source = String(sourceText || "");
+  if (!source.trim() || !rows || !rows.length) return null;
+
+  const probeCols = [
+    "vendor_name", "invoice_number", "invoice_date", "grand_total",
+    "description", "quantity", "unit_price", "line_amount", "po_number", "buyer_name"
+  ];
+  let scored = 0;
+  let grounded = 0;
+  rows.forEach(row => {
+    probeCols.forEach(col => {
+      const val = sanitizeVal(row[col]);
+      if (!val) return;
+      scored += 1;
+      if (isTextGroundedInSource(val, source)) grounded += 1;
+    });
+  });
+  if (!scored) return null;
+  return Math.max(0, Math.min(100, Math.round((grounded / scored) * 100)));
+}
+
+function computeOcrConfidenceFallback(usedOcr, sourceText) {
+  const nativeLen = String(sourceText || "").trim().length;
+  if (usedOcr) {
+    if (nativeLen >= 120) return 88;
+    if (nativeLen >= 40) return 78;
+    return 68;
+  }
+  if (nativeLen >= 800) return 98;
+  if (nativeLen >= 200) return 90;
+  if (nativeLen >= 80) return 82;
+  return Math.max(45, Math.min(75, 45 + Math.floor(nativeLen / 2)));
+}
+
+function resetExtractionQualityMetrics() {
+  extractionQualityMetrics = {
+    pageSamples: [],
+    ocrConfidence: null,
+    modelAccuracy: null,
+    pagesProcessed: 0
+  };
+}
+
+function mergeExtractionQualityMetrics(metrics) {
+  if (!metrics || metrics.ocrConfidence == null || metrics.modelAccuracy == null) return;
+  extractionQualityMetrics.pageSamples.push(metrics);
+  const samples = extractionQualityMetrics.pageSamples;
+  extractionQualityMetrics.ocrConfidence = Math.round(
+    samples.reduce((sum, sample) => sum + sample.ocrConfidence, 0) / samples.length
+  );
+  extractionQualityMetrics.modelAccuracy = Math.round(
+    samples.reduce((sum, sample) => sum + sample.modelAccuracy, 0) / samples.length
+  );
+  extractionQualityMetrics.pagesProcessed = samples.length;
+}
+
+function applyApiQualityMetrics(meta) {
+  if (!meta) return;
+  if (meta.ocr_confidence == null && meta.model_accuracy == null) {
+    computeDocumentQualityFallback();
+    return;
+  }
+  extractionQualityMetrics.pageSamples = [];
+  extractionQualityMetrics.ocrConfidence = clampPct(meta.ocr_confidence);
+  extractionQualityMetrics.modelAccuracy = clampPct(meta.model_accuracy);
+  extractionQualityMetrics.pagesProcessed = meta.pages_processed || 1;
+  updateExtractionQualityMetrics();
+}
+
+function computeDocumentQualityFallback() {
+  if (!invoicesRegistry.length) return;
+  const usedOcr = parseStrategy === "ocr" || loadedPages.some(p => /OCR VISION/i.test(String(p.text || "")));
+  const sourceText = loadedPages.map(p => p.text || "").join("\n");
+  const ocrConfidence = computeOcrConfidenceFallback(usedOcr, sourceText);
+  const modelAccuracy = computeGroundingAccuracy(invoicesRegistry, sourceText) ?? ocrConfidence;
+  extractionQualityMetrics.pageSamples = [];
+  extractionQualityMetrics.ocrConfidence = ocrConfidence;
+  extractionQualityMetrics.modelAccuracy = modelAccuracy;
+  extractionQualityMetrics.pagesProcessed = Math.max(1, loadedPages.length || extractionQualityMetrics.pagesProcessed || 1);
+  updateExtractionQualityMetrics();
+}
+
 function processRawModelResponse(rawResponseText, docName, pageNum, base64Image, providerLabel, sourceText = "") {
   let cleanResponse = (rawResponseText || "").trim();
   try {
     const parsed = parseModelJsonResponse(cleanResponse);
     cleanResponse = parsed.raw;
     const resultJson = parsed.json;
-    const output = { invoices: [] };
+    const output = { invoices: [], metrics: null };
 
     if (resultJson.invoices && Array.isArray(resultJson.invoices)) {
       output.invoices = resultJson.invoices.map(item => mapInvoiceRow(item, pageNum));
@@ -1360,9 +1549,9 @@ function processRawModelResponse(rawResponseText, docName, pageNum, base64Image,
 
     output.invoices = (output.invoices || []).filter(isCleanInvoiceRow);
 
+    const sourcePageText = String(sourceText || "");
     // Guardrail: non-OCR pages must be text-grounded to reduce hallucinations.
     if (!base64Image) {
-      const sourcePageText = String(sourceText || "");
       if (sourcePageText.trim()) {
         output.invoices = output.invoices.filter(r => {
           const probe = `${r.vendor_name} ${r.invoice_number} ${r.description} ${r.grand_total}`;
@@ -1370,6 +1559,28 @@ function processRawModelResponse(rawResponseText, docName, pageNum, base64Image,
         });
       }
     }
+
+    const metricsRaw = resultJson.metrics && typeof resultJson.metrics === "object"
+      ? resultJson.metrics
+      : {};
+    let ocrConfidence = clampPct(metricsRaw.ocr_confidence);
+    let modelAccuracy = clampPct(metricsRaw.model_accuracy);
+
+    if (modelAccuracy == null && sourcePageText.trim()) {
+      modelAccuracy = computeGroundingAccuracy(output.invoices, sourcePageText);
+    }
+    if (ocrConfidence == null) {
+      ocrConfidence = computeOcrConfidenceFallback(Boolean(base64Image), sourcePageText);
+    }
+    if (modelAccuracy == null) {
+      modelAccuracy = ocrConfidence;
+    }
+
+    output.metrics = {
+      ocrConfidence,
+      modelAccuracy,
+      page: pageNum
+    };
 
     return output;
   } catch (parseErr) {
@@ -1700,7 +1911,7 @@ function attachTableListeners() {
   });
 }
 
-addRowBtn.addEventListener("click", () => {
+addRowBtn?.addEventListener("click", () => {
   const newId = invoicesRegistry.length > 0 ? Math.max(...invoicesRegistry.map(r => r.id)) + 1 : 1;
   const row = blankInvoiceRow(newId);
   row.vendor_name = "Vendor";
@@ -1715,7 +1926,7 @@ addRowBtn.addEventListener("click", () => {
   }, 50);
 });
 
-gridSearch.addEventListener("input", (e) => {
+gridSearch?.addEventListener("input", (e) => {
   currentSearchQuery = e.target.value;
   highlightRecordIds = []; // clear AI search highlights when manual filtering
   renderGrid();
@@ -1725,7 +1936,7 @@ gridSearch.addEventListener("input", (e) => {
  * 3. SheetJS High-Fidelity Excel Export
  * ------------------------------------------------------------- */
 
-exportBtn.addEventListener("click", () => {
+exportBtn?.addEventListener("click", () => {
   if (filteredInvoices.length === 0) {
     alert("No invoice lines to export.");
     return;
@@ -1777,66 +1988,92 @@ exportBtn.addEventListener("click", () => {
   XLSX.writeFile(wb, `OmniParse_Invoices_${dateStr}.xlsx`);
 });
 
-/* -------------------------------------------------------------
- * 4. Document File Reader Scraper (PDF.js)
- * ------------------------------------------------------------- */
+function resetExtractionUi() {
+  isExtracting = false;
+  abortExtraction = false;
+  if (progressOverlay) progressOverlay.classList.remove("active");
+  if (progressFill) progressFill.style.width = "0%";
+}
 
-// Drop zone hover drag indicators
-['dragenter', 'dragover'].forEach(eventName => {
-  dropZone.addEventListener(eventName, (e) => {
-    e.preventDefault();
-    dropZone.classList.add('dragover');
-  }, false);
-});
-
-['dragleave', 'drop'].forEach(eventName => {
-  dropZone.addEventListener(eventName, (e) => {
-    e.preventDefault();
-    dropZone.classList.remove('dragover');
-  }, false);
-});
-
-// Drop handler
-dropZone.addEventListener('drop', (e) => {
-  const dt = e.dataTransfer;
-  const files = dt.files;
-  if (files && files.length > 0) {
-    handleFileUpload(files[0]);
+function openFilePicker() {
+  if (!fileInput) return;
+  if (isExtracting) {
+    alert("An extraction is already in progress. Cancel it first or wait for it to finish.");
+    return;
   }
-});
-
-browseBtn.addEventListener('click', (e) => {
-  e.stopPropagation();
   fileInput.click();
-});
+}
 
-const browseLink = document.getElementById("browse-link");
-if (browseLink) {
-  browseLink.addEventListener("click", (e) => {
-    e.stopPropagation();
-    fileInput.click();
+function initFileUpload() {
+  if (!dropZone || !fileInput) {
+    console.error("Upload UI missing: drop-zone or file-input not found.");
+    return;
+  }
+
+  ['dragenter', 'dragover'].forEach(eventName => {
+    dropZone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropZone.classList.add('dragover');
+    }, false);
+  });
+
+  ['dragleave', 'drop'].forEach(eventName => {
+    dropZone.addEventListener(eventName, (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+    }, false);
+  });
+
+  dropZone.addEventListener('drop', (e) => {
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      handleFileUpload(files[0]);
+    }
+  });
+
+  if (browseBtn) {
+    browseBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isExtracting) {
+        e.preventDefault();
+        alert("An extraction is already in progress. Cancel it first or wait for it to finish.");
+      }
+    });
+  }
+
+  const browseLink = document.getElementById("browse-link");
+  if (browseLink) {
+    browseLink.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (isExtracting) {
+        e.preventDefault();
+        openFilePicker();
+      }
+    });
+  }
+
+  dropZone.addEventListener('click', (e) => {
+    if (isExtracting || e.target.closest('#progress-overlay')) return;
+    if (e.target.closest('.viewer-toolbar')) return;
+    if (e.target.closest('#viewer-canvas-wrap')) return;
+    if (e.target.closest('#viewer-page-range')) return;
+    if (e.target.closest('#browse-link') || e.target.closest('#browse-btn')) return;
+    const empty = document.getElementById("viewer-empty");
+    if (empty && !empty.hidden && (e.target === empty || empty.contains(e.target))) {
+      openFilePicker();
+    }
+  });
+
+  fileInput.addEventListener('change', (e) => {
+    const file = e.target.files && e.target.files[0];
+    if (file) handleFileUpload(file);
+    e.target.value = "";
   });
 }
 
-// Only open the file picker from the empty-state area (not while reviewing a document)
-dropZone.addEventListener('click', (e) => {
-  if (isExtracting || e.target.closest('#progress-overlay')) return;
-  if (e.target.closest('.viewer-toolbar')) return;
-  if (e.target.closest('#viewer-canvas-wrap')) return;
-  if (e.target.closest('#page-range-row')) return;
-  const empty = document.getElementById("viewer-empty");
-  if (empty && !empty.hidden && (e.target === empty || empty.contains(e.target))) {
-    fileInput.click();
-  }
-});
-
-fileInput.addEventListener('change', (e) => {
-  if (e.target.files.length > 0) {
-    handleFileUpload(e.target.files[0]);
-  }
-});
-
-
+/* -------------------------------------------------------------
+ * 4. Document File Reader Scraper (PDF.js)
+ * ------------------------------------------------------------- */
 
 const MAX_UPLOAD_SIZE_BYTES = 50 * 1024 * 1024; // 50MB, matches UI copy
 
@@ -1865,9 +2102,13 @@ async function handleFileUpload(file) {
   }
   invoicesRegistry = [];
   highlightRecordIds = [];
+  resetExtractionQualityMetrics();
+  updateExtractionQualityMetrics();
   renderGrid();
 
-  // Claim the extraction lock immediately so a second file dropped during the
+  await loadBogelHints();
+
+  // Claim the extraction lock immediately
   // async FileReader setup below can't sneak in before the sub-parsers set it themselves
   isExtracting = true;
 
@@ -1905,8 +2146,7 @@ async function handleFileUpload(file) {
   } catch (error) {
     console.error(error);
     alert(`Error parsing document: ${error.message}`);
-    progressOverlay.classList.remove("active");
-    isExtracting = false;
+    resetExtractionUi();
   }
 }
 
@@ -1978,6 +2218,7 @@ function extractTXTText(file) {
           activeDocName.style.background = "hsla(190, 90%, 50%, 0.05)";
           safeCreateIcons();
           appendChatSystemMessage(`Parsed **"${file.name}"** with **${engineLabel}** (${llmChunksProcessed}/${totalChunksCount} chunks). Extracted **${counts.invoices || 0}** invoice lines.`);
+          appendExtractionQualityMessage();
           renderGrid();
           isExtracting = false;
           resolve();
@@ -2076,7 +2317,11 @@ function mergeExtractionResult(result, counts) {
     result.invoices.forEach((r, rIdx) => { r.id = startingId + rIdx; });
     invoicesRegistry = [...invoicesRegistry, ...result.invoices];
   }
+  if (result.metrics) {
+    mergeExtractionQualityMetrics(result.metrics);
+  }
   assembleRegistriesInPageOrder();
+  normalizeInvoiceRegistry(currentPreviewFileName);
 }
 
 // Page-by-page PDF read with single-page LLM parser, parallelized via concurrency pool.
@@ -2263,6 +2508,7 @@ function extractPDFText(file) {
             : `Gemini API (${geminiModel}) processing ${llmPagesProcessed} / ${pagesInRange} pages (${concurrency}x concurrent)`;
           const rangeLabel = isPartialRange ? `pages ${rangeStart}-${rangeEnd} of ${totalPages}` : `${totalPages} pages`;
           appendChatSystemMessage(`Completed PDF processing for **"${file.name}"** (${rangeLabel}) using **${labelModeText}**. Extracted **${counts.invoices || 0}** invoice lines.`);
+          appendExtractionQualityMessage();
           
           if ((counts.invoices || 0) === 0 && compiledText.trim().length < 200) {
             appendChatSystemMessage(`⚠️ **Document Scan Warning**: Little searchable text detected in **"${file.name}"**. Use **OCR Vision** so scanned invoice pages can be read.`);
@@ -2321,6 +2567,7 @@ async function extractImageText(file) {
           activeDocName.style.background = "hsla(190, 90%, 50%, 0.05)";
           safeCreateIcons();
           appendChatSystemMessage(`Completed image processing for **"${file.name}"** using **${engineLabel}**. Extracted **${invoicesCount}** invoice lines.`);
+          appendExtractionQualityMessage();
           renderGrid();
           isExtracting = false;
           resolve();
@@ -2688,8 +2935,7 @@ const HEADER_FIELD_COLS = [
 ];
 
 const REQUIRED_HEADER_FIELDS = [
-  "invoice_number", "company_code", "invoice_date", "grand_total",
-  "po_number", "grn", "grn_total", "posting_date"
+  "invoice_number", "invoice_date", "grand_total", "vendor_name", "po_number"
 ];
 
 function blankInvoiceRow(id = 1) {
@@ -2745,9 +2991,151 @@ const viewerImage = document.getElementById("viewer-image");
 const viewerText = document.getElementById("viewer-text");
 const viewerPageLabel = document.getElementById("viewer-page-label");
 const viewerZoomLabel = document.getElementById("viewer-zoom-label");
+const viewerStage = document.getElementById("viewer-stage");
 const thumbList = document.getElementById("thumb-list");
 const errorCountEl = document.getElementById("error-count");
 const errorsPill = document.getElementById("errors-pill");
+const extractionMetricsWrap = document.getElementById("extraction-metrics-wrap");
+const ocrConfidenceWrap = document.getElementById("ocr-confidence-wrap");
+const ocrConfidenceRing = document.getElementById("ocr-confidence-ring");
+const ocrConfidenceValue = document.getElementById("ocr-confidence-value");
+const ocrConfidenceBreakdown = document.getElementById("ocr-confidence-breakdown");
+const modelAccuracyWrap = document.getElementById("model-accuracy-wrap");
+const modelAccuracyRing = document.getElementById("model-accuracy-ring");
+const modelAccuracyValue = document.getElementById("model-accuracy-value");
+const modelAccuracyBreakdown = document.getElementById("model-accuracy-breakdown");
+
+function applyImageViewerTransform() {
+  if (!viewerImage) return;
+  viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
+  viewerImage.style.transformOrigin = "center center";
+}
+
+async function fitViewerToStage() {
+  if (!viewerStage) return;
+  const pad = 32;
+  const availableW = Math.max(160, viewerStage.clientWidth - pad);
+  const availableH = Math.max(160, viewerStage.clientHeight - pad);
+
+  if (viewerKind === "pdf" && viewerPdfDoc) {
+    const page = await viewerPdfDoc.getPage(viewerPage);
+    const base = page.getViewport({ scale: 1, rotation: viewerRotation });
+    viewerScale = Math.min(availableW / base.width, availableH / base.height, 3);
+  } else if (viewerKind === "image" && viewerImage && viewerImage.naturalWidth) {
+    const swapped = viewerRotation % 180 !== 0;
+    const w = swapped ? viewerImage.naturalHeight : viewerImage.naturalWidth;
+    const h = swapped ? viewerImage.naturalWidth : viewerImage.naturalHeight;
+    viewerScale = Math.min(availableW / w, availableH / h, 3);
+  }
+  updateViewerChrome();
+}
+
+async function showViewerPage(pageNum) {
+  if (pageNum) viewerPage = pageNum;
+  if (viewerKind === "pdf") {
+    await fitViewerToStage();
+    await renderViewerPage();
+  } else if (viewerKind === "image") {
+    await fitViewerToStage();
+    applyImageViewerTransform();
+  }
+  highlightActiveThumb();
+  updateThumbDocMeta(currentPreviewFileName, viewerPageCount);
+}
+
+function setViewerUploadMode(showUploadUi) {
+  if (viewerEmpty) viewerEmpty.hidden = !showUploadUi;
+  if (viewerPageRange) viewerPageRange.hidden = !showUploadUi;
+  if (viewerCanvasWrap) viewerCanvasWrap.hidden = showUploadUi;
+}
+
+async function loadDocumentPreview(file) {
+  const extension = file.name.split(".").pop().toLowerCase();
+  revokeViewerObjectUrl();
+  viewerPdfDoc = null;
+  viewerKind = null;
+  viewerPage = 1;
+  viewerPageCount = 0;
+  viewerRotation = 0;
+  viewerScale = 1;
+  viewerRenderToken += 1;
+
+  updateThumbDocMeta(file.name, 0);
+  currentPreviewFileName = file.name;
+
+  setViewerUploadMode(false);
+  if (viewerCanvas) viewerCanvas.hidden = true;
+  if (viewerImage) {
+    viewerImage.hidden = true;
+    viewerImage.removeAttribute("src");
+  }
+  if (viewerText) {
+    viewerText.hidden = true;
+    viewerText.textContent = "";
+  }
+
+  if (extension === "pdf") {
+    viewerKind = "pdf";
+    const buffer = await file.arrayBuffer();
+    const pdfData = new Uint8Array(buffer.slice(0));
+    viewerPdfDoc = await pdfjsLib.getDocument({ data: pdfData }).promise;
+    viewerPageCount = viewerPdfDoc.numPages;
+    updateThumbDocMeta(file.name, viewerPageCount);
+    setViewerControlsEnabled(true);
+    await showViewerPage(1);
+    await buildPdfThumbnails();
+  } else if (extension === "jpg" || extension === "jpeg" || extension === "png") {
+    viewerKind = "image";
+    viewerObjectUrl = URL.createObjectURL(file);
+    viewerPageCount = 1;
+    updateThumbDocMeta(file.name, 1);
+    if (viewerImage) {
+      viewerImage.hidden = false;
+      viewerImage.onload = async () => {
+        await fitViewerToStage();
+        applyImageViewerTransform();
+      };
+      viewerImage.src = viewerObjectUrl;
+    }
+    setViewerControlsEnabled(true);
+    updateViewerChrome();
+    renderImageThumb();
+  } else if (extension === "txt") {
+    viewerKind = "text";
+    const text = await file.text();
+    viewerPageCount = 1;
+    updateThumbDocMeta(file.name, 1);
+    if (viewerText) {
+      viewerText.hidden = false;
+      viewerText.textContent = text.slice(0, 120000);
+    }
+    setViewerControlsEnabled(false);
+    updateViewerChrome();
+    if (thumbList) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "thumb-item active";
+      btn.dataset.page = "1";
+      btn.innerHTML = `
+        <div class="thumb-frame thumb-frame-text"><pre>${escapeHTML(text.slice(0, 400))}</pre></div>
+        <span class="thumb-num">1</span>`;
+      btn.addEventListener("click", () => {
+        if (viewerText) viewerText.scrollIntoView({ block: "center", behavior: "smooth" });
+        highlightActiveThumb();
+      });
+      thumbList.innerHTML = "";
+      thumbList.appendChild(btn);
+    }
+  } else {
+    setViewerUploadMode(true);
+    setViewerControlsEnabled(false);
+    updateThumbDocMeta("", 0);
+    if (thumbList) thumbList.innerHTML = `<div class="thumb-empty">No preview</div>`;
+    currentPreviewFileName = "";
+  }
+
+  updateExtractionQualityMetrics();
+}
 
 function isBlankOrNA(val) {
   const s = String(val == null ? "" : val).trim();
@@ -2797,6 +3185,94 @@ function applyHeaderFieldToRegistry(col, value) {
   updateErrorIndicators();
   updateDashboardMetrics();
   updateVerifyMeta();
+}
+
+function applyQualityTier(wrap, value) {
+  if (!wrap) return;
+  wrap.classList.remove("score-high", "score-mid", "score-low");
+  if (value == null) return;
+  wrap.classList.add(value >= 85 ? "score-high" : value >= 55 ? "score-mid" : "score-low");
+}
+
+function setQualityMetric(wrap, ring, valueEl, breakdownEl, value, breakdown, title) {
+  if (valueEl) valueEl.textContent = value == null ? "—" : `${value}%`;
+  if (ring) ring.style.setProperty("--score-pct", String(value == null ? 0 : value));
+  if (breakdownEl) breakdownEl.textContent = breakdown;
+  applyQualityTier(wrap, value);
+  if (wrap && title) wrap.title = title;
+}
+
+function appendExtractionQualityMessage() {
+  if (extractionQualityMetrics.ocrConfidence == null && extractionQualityMetrics.modelAccuracy == null) {
+    computeDocumentQualityFallback();
+  }
+  updateExtractionQualityMetrics();
+  const metrics = extractionQualityMetrics;
+  if (metrics.ocrConfidence == null && metrics.modelAccuracy == null) return;
+  const pageLabel = metrics.pagesProcessed
+    ? ` (${metrics.pagesProcessed} page${metrics.pagesProcessed === 1 ? "" : "s"})`
+    : "";
+  appendChatSystemMessage(
+    `📊 **OCR confidence: ${metrics.ocrConfidence ?? "—"}%** · **Model accuracy: ${metrics.modelAccuracy ?? "—"}%**${pageLabel}.`
+  );
+}
+
+function updateExtractionQualityMetrics() {
+  const hasDocument = Boolean(currentPreviewFileName);
+  const metrics = extractionQualityMetrics;
+  const hasMetrics = metrics.ocrConfidence != null || metrics.modelAccuracy != null;
+
+  if (!hasDocument || !hasMetrics) {
+    setQualityMetric(
+      ocrConfidenceWrap,
+      ocrConfidenceRing,
+      ocrConfidenceValue,
+      ocrConfidenceBreakdown,
+      null,
+      hasDocument ? "Awaiting extraction" : "Upload a document",
+      "OCR confidence — how clearly the scan or text layer could be read"
+    );
+    setQualityMetric(
+      modelAccuracyWrap,
+      modelAccuracyRing,
+      modelAccuracyValue,
+      modelAccuracyBreakdown,
+      null,
+      hasDocument ? "Awaiting extraction" : "Upload a document",
+      "Model accuracy — confidence that extracted values match the document"
+    );
+    if (extractionMetricsWrap) {
+      extractionMetricsWrap.title = "Quality metrics appear after extraction completes";
+    }
+    return;
+  }
+
+  const pageLabel = metrics.pagesProcessed
+    ? `${metrics.pagesProcessed} page${metrics.pagesProcessed === 1 ? "" : "s"} averaged`
+    : "Document-level estimate";
+
+  setQualityMetric(
+    ocrConfidenceWrap,
+    ocrConfidenceRing,
+    ocrConfidenceValue,
+    ocrConfidenceBreakdown,
+    metrics.ocrConfidence,
+    pageLabel,
+    `OCR confidence: ${metrics.ocrConfidence}% — scan legibility and read quality`
+  );
+  setQualityMetric(
+    modelAccuracyWrap,
+    modelAccuracyRing,
+    modelAccuracyValue,
+    modelAccuracyBreakdown,
+    metrics.modelAccuracy,
+    pageLabel,
+    `Model accuracy: ${metrics.modelAccuracy}% — confidence extracted values match the source`
+  );
+  if (extractionMetricsWrap) {
+    extractionMetricsWrap.title =
+      `OCR confidence ${metrics.ocrConfidence}% · Model accuracy ${metrics.modelAccuracy}%`;
+  }
 }
 
 function updateErrorIndicators() {
@@ -2906,6 +3382,7 @@ function initVerifyForm() {
   }
 
   updateVerifyMeta();
+  updateExtractionQualityMetrics();
 }
 
 function revokeViewerObjectUrl() {
@@ -2936,84 +3413,6 @@ function updateViewerChrome() {
   const next = document.getElementById("viewer-next-page");
   if (prev) prev.disabled = viewerPage <= 1;
   if (next) next.disabled = viewerPage >= viewerPageCount;
-}
-
-async function loadDocumentPreview(file) {
-  const extension = file.name.split(".").pop().toLowerCase();
-  revokeViewerObjectUrl();
-  viewerPdfDoc = null;
-  viewerKind = null;
-  viewerPage = 1;
-  viewerPageCount = 0;
-  viewerRotation = 0;
-  viewerScale = 1.15;
-  viewerRenderToken += 1;
-
-  updateThumbDocMeta(file.name, 0);
-  currentPreviewFileName = file.name;
-
-  if (viewerEmpty) viewerEmpty.hidden = true;
-  if (viewerCanvasWrap) viewerCanvasWrap.hidden = false;
-  if (viewerCanvas) viewerCanvas.hidden = true;
-  if (viewerImage) {
-    viewerImage.hidden = true;
-    viewerImage.removeAttribute("src");
-  }
-  if (viewerText) {
-    viewerText.hidden = true;
-    viewerText.textContent = "";
-  }
-
-  if (extension === "pdf") {
-    viewerKind = "pdf";
-    // Clone the buffer so PDF.js can transfer it without breaking other readers
-    const buffer = await file.arrayBuffer();
-    const pdfData = new Uint8Array(buffer.slice(0));
-    viewerPdfDoc = await pdfjsLib.getDocument({ data: pdfData }).promise;
-    viewerPageCount = viewerPdfDoc.numPages;
-    updateThumbDocMeta(file.name, viewerPageCount);
-    setViewerControlsEnabled(true);
-    await renderViewerPage();
-    await buildPdfThumbnails();
-  } else if (extension === "jpg" || extension === "jpeg" || extension === "png") {
-    viewerKind = "image";
-    viewerObjectUrl = URL.createObjectURL(file);
-    viewerPageCount = 1;
-    updateThumbDocMeta(file.name, 1);
-    if (viewerImage) {
-      viewerImage.hidden = false;
-      viewerImage.src = viewerObjectUrl;
-      viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
-      viewerImage.style.transformOrigin = "top center";
-    }
-    setViewerControlsEnabled(true);
-    updateViewerChrome();
-    renderImageThumb();
-  } else if (extension === "txt") {
-    viewerKind = "text";
-    const text = await file.text();
-    viewerPageCount = 1;
-    updateThumbDocMeta(file.name, 1);
-    if (viewerText) {
-      viewerText.hidden = false;
-      viewerText.textContent = text.slice(0, 120000);
-    }
-    setViewerControlsEnabled(false);
-    updateViewerChrome();
-    if (thumbList) {
-      thumbList.innerHTML = `
-        <button type="button" class="thumb-item active" data-page="1">
-          <div class="thumb-frame thumb-frame-text"><pre>${escapeHTML(text.slice(0, 400))}</pre></div>
-          <span class="thumb-num">1</span>
-        </button>`;
-    }
-  } else {
-    if (viewerEmpty) viewerEmpty.hidden = false;
-    if (viewerCanvasWrap) viewerCanvasWrap.hidden = true;
-    setViewerControlsEnabled(false);
-    updateThumbDocMeta("", 0);
-    if (thumbList) thumbList.innerHTML = `<div class="thumb-empty">No preview</div>`;
-  }
 }
 
 function updateThumbDocMeta(fileName, pageCount) {
@@ -3068,10 +3467,7 @@ async function buildPdfThumbnails() {
     btn.dataset.page = String(i);
     btn.title = `Page ${i}`;
     btn.innerHTML = `<div class="thumb-frame"><canvas></canvas></div><span class="thumb-num">${i}</span>`;
-    btn.addEventListener("click", () => {
-      viewerPage = i;
-      renderViewerPage();
-    });
+    btn.addEventListener("click", () => showViewerPage(i));
     thumbList.appendChild(btn);
 
     try {
@@ -3107,6 +3503,7 @@ function renderImageThumb() {
   btn.className = "thumb-item active";
   btn.dataset.page = "1";
   btn.innerHTML = `<div class="thumb-frame"><img src="${viewerObjectUrl}" alt="Page 1"></div><span class="thumb-num">1</span>`;
+  btn.addEventListener("click", () => showViewerPage(1));
   thumbList.appendChild(btn);
 }
 
@@ -3132,58 +3529,47 @@ function initDocumentViewerControls() {
   if (prev) {
     prev.addEventListener("click", () => {
       if (viewerPage <= 1) return;
-      viewerPage -= 1;
-      if (viewerKind === "pdf") renderViewerPage();
+      showViewerPage(viewerPage - 1);
     });
   }
   if (next) {
     next.addEventListener("click", () => {
       if (viewerPage >= viewerPageCount) return;
-      viewerPage += 1;
-      if (viewerKind === "pdf") renderViewerPage();
+      showViewerPage(viewerPage + 1);
     });
   }
   if (zoomIn) {
     zoomIn.addEventListener("click", () => {
       viewerScale = Math.min(3, viewerScale + 0.15);
       if (viewerKind === "pdf") renderViewerPage();
-      else if (viewerKind === "image" && viewerImage) {
-        viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
-        updateViewerChrome();
-      }
+      else if (viewerKind === "image") applyImageViewerTransform();
+      updateViewerChrome();
     });
   }
   if (zoomOut) {
     zoomOut.addEventListener("click", () => {
       viewerScale = Math.max(0.4, viewerScale - 0.15);
       if (viewerKind === "pdf") renderViewerPage();
-      else if (viewerKind === "image" && viewerImage) {
-        viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
-        updateViewerChrome();
-      }
+      else if (viewerKind === "image") applyImageViewerTransform();
+      updateViewerChrome();
     });
   }
   if (fit) {
     fit.addEventListener("click", async () => {
-      if (viewerKind === "pdf" && viewerPdfDoc && viewerCanvasWrap) {
-        const page = await viewerPdfDoc.getPage(viewerPage);
-        const base = page.getViewport({ scale: 1, rotation: viewerRotation });
-        const available = Math.max(200, viewerCanvasWrap.clientWidth - 48);
-        viewerScale = available / base.width;
-        renderViewerPage();
-      } else if (viewerKind === "image" && viewerImage) {
-        viewerScale = 1;
-        viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
-        updateViewerChrome();
-      }
+      await fitViewerToStage();
+      if (viewerKind === "pdf") await renderViewerPage();
+      else if (viewerKind === "image") applyImageViewerTransform();
     });
   }
   if (rotate) {
-    rotate.addEventListener("click", () => {
+    rotate.addEventListener("click", async () => {
       viewerRotation = (viewerRotation + 90) % 360;
-      if (viewerKind === "pdf") renderViewerPage();
-      else if (viewerKind === "image" && viewerImage) {
-        viewerImage.style.transform = `rotate(${viewerRotation}deg) scale(${viewerScale})`;
+      if (viewerKind === "pdf") {
+        await fitViewerToStage();
+        await renderViewerPage();
+      } else if (viewerKind === "image") {
+        await fitViewerToStage();
+        applyImageViewerTransform();
       }
     });
   }
@@ -3192,6 +3578,7 @@ function initDocumentViewerControls() {
     thumbList.innerHTML = `<div class="thumb-empty">Upload an invoice to preview pages</div>`;
   }
   setViewerControlsEnabled(false);
+  setViewerUploadMode(true);
   updateViewerChrome();
   updateThumbDocMeta("", 0);
 }
@@ -3245,6 +3632,9 @@ function initDrawers() {
  * ------------------------------------------------------------- */
 
 function initApp() {
+  resetExtractionUi();
+  loadBogelHints();
+  initFileUpload();
   initDocumentContext();
   initVerifyForm();
   initDocumentViewerControls();

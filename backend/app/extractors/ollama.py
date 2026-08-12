@@ -18,7 +18,7 @@ async def run_ollama_extractor(
     base64_image: Optional[str] = None,
     learned_patterns: list[dict[str, Any]] | None = None,
     timeout_s: float = 180.0,
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     if not model or not model.strip():
         raise ValueError("Ollama model is required.")
 

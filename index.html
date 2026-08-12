@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   
-  <link rel="stylesheet" href="styles.css?v=12">
+  <link rel="stylesheet" href="styles.css?v=14">
 
   <!-- Apply saved theme before paint to avoid dark/light flash -->
   <script>
@@ -100,10 +100,10 @@
 
         <div class="viewer-toolbar">
           <div class="viewer-toolbar-left">
-            <button type="button" class="viewer-tool-btn" id="browse-btn" title="Upload invoice">
+            <label class="viewer-tool-btn" for="file-input" id="browse-btn" title="Upload invoice">
               <i data-lucide="upload"></i>
               <span>Upload</span>
-            </button>
+            </label>
             <div class="viewer-divider"></div>
             <button type="button" class="viewer-tool-btn" id="viewer-prev-page" title="Previous page" disabled>
               <i data-lucide="chevron-left"></i>
@@ -130,27 +130,29 @@
           </div>
         </div>
 
+        <div class="viewer-page-range" id="viewer-page-range" onclick="event.stopPropagation()">
+          <div class="page-range-row" id="page-range-row">
+            <div class="page-range-field">
+              <label for="page-range-start">From Page</label>
+              <input type="number" id="page-range-start" min="1" placeholder="1" class="settings-input">
+            </div>
+            <span class="page-range-sep">&ndash;</span>
+            <div class="page-range-field">
+              <label for="page-range-end">To Page</label>
+              <input type="number" id="page-range-end" min="1" placeholder="Last" class="settings-input">
+            </div>
+            <p class="page-range-hint">PDF only. Leave blank to parse all pages.</p>
+          </div>
+        </div>
+
         <div class="viewer-stage" id="viewer-stage">
           <div class="viewer-empty" id="viewer-empty">
             <div class="upload-icon-wrapper">
               <i data-lucide="upload-cloud" class="upload-icon"></i>
             </div>
             <h3>Upload Invoice Document</h3>
-            <p class="upload-subtext">Drag & drop a PDF, image, or TXT invoice here, or <span class="browse-link" id="browse-link">browse files</span></p>
+            <p class="upload-subtext">Drag & drop a PDF, image, or TXT invoice here, or <label class="browse-link" for="file-input" id="browse-link">browse files</label></p>
             <p class="upload-formats">Supported: PDF, JPG, PNG, TXT (Max 50MB)</p>
-
-            <div class="page-range-row" id="page-range-row" onclick="event.stopPropagation()">
-              <div class="page-range-field">
-                <label for="page-range-start">From Page</label>
-                <input type="number" id="page-range-start" min="1" placeholder="1" class="settings-input">
-              </div>
-              <span class="page-range-sep">&ndash;</span>
-              <div class="page-range-field">
-                <label for="page-range-end">To Page</label>
-                <input type="number" id="page-range-end" min="1" placeholder="Last" class="settings-input">
-              </div>
-              <p class="page-range-hint">PDF only. Leave blank to parse all pages.</p>
-            </div>
           </div>
 
           <div class="viewer-canvas-wrap" id="viewer-canvas-wrap" hidden>
@@ -158,19 +160,19 @@
             <img id="viewer-image" alt="Invoice preview" hidden>
             <pre id="viewer-text" class="viewer-text-preview" hidden></pre>
           </div>
-        </div>
 
-        <div class="progress-overlay" id="progress-overlay">
-          <div class="spinner"></div>
-          <h4 id="progress-title">Extracting Invoice Text...</h4>
-          <div class="progress-bar-container">
-            <div class="progress-bar-fill" id="progress-fill"></div>
+          <div class="progress-overlay" id="progress-overlay">
+            <div class="spinner"></div>
+            <h4 id="progress-title">Extracting Invoice Text...</h4>
+            <div class="progress-bar-container">
+              <div class="progress-bar-fill" id="progress-fill"></div>
+            </div>
+            <p class="progress-subtext" id="progress-status">Initializing PDF.js scraper...</p>
+            <button type="button" class="btn btn-danger" id="cancel-extract-btn" style="margin-top: 1rem; padding: 0.4rem 1rem; display: flex; align-items: center; gap: 0.5rem; border-radius: 8px;">
+              <i data-lucide="x-circle"></i>
+              <span>Cancel Extraction</span>
+            </button>
           </div>
-          <p class="progress-subtext" id="progress-status">Initializing PDF.js scraper...</p>
-          <button class="btn btn-danger" id="cancel-extract-btn" style="margin-top: 1rem; padding: 0.4rem 1rem; display: flex; align-items: center; gap: 0.5rem; border-radius: 8px;">
-            <i data-lucide="x-circle"></i>
-            <span>Cancel Extraction</span>
-          </button>
         </div>
       </section>
 
@@ -179,6 +181,26 @@
         <div class="verify-header">
           <div class="verify-header-top">
             <h2>Extracted Data</h2>
+            <div class="extraction-metrics-wrap" id="extraction-metrics-wrap" title="Quality metrics appear after extraction completes">
+              <div class="extraction-metric" id="ocr-confidence-wrap" title="OCR confidence — how clearly the scan or text layer could be read">
+                <div class="extraction-score-ring extraction-metric-ring" id="ocr-confidence-ring" aria-hidden="true">
+                  <span id="ocr-confidence-value">—</span>
+                </div>
+                <div class="extraction-score-meta">
+                  <span class="extraction-score-label">OCR Confidence</span>
+                  <span class="extraction-score-breakdown" id="ocr-confidence-breakdown">Upload a document</span>
+                </div>
+              </div>
+              <div class="extraction-metric" id="model-accuracy-wrap" title="Model accuracy — confidence that extracted values match the document">
+                <div class="extraction-score-ring extraction-metric-ring" id="model-accuracy-ring" aria-hidden="true">
+                  <span id="model-accuracy-value">—</span>
+                </div>
+                <div class="extraction-score-meta">
+                  <span class="extraction-score-label">Model Accuracy</span>
+                  <span class="extraction-score-breakdown" id="model-accuracy-breakdown">Upload a document</span>
+                </div>
+              </div>
+            </div>
             <div class="to-check-badge" title="Invoice lines extracted">
               <span class="to-check-label">To Check</span>
               <strong id="count-invoices">0</strong>
@@ -201,7 +223,7 @@
             </div>
 
             <div class="verify-field" data-field="company_code">
-              <label for="vf-company_code"><span class="req">*</span> Company Code</label>
+              <label for="vf-company_code">Company Code</label>
               <div class="verify-input-with-icon">
                 <input type="text" id="vf-company_code" data-col="company_code" class="verify-input" placeholder="">
                 <i data-lucide="search" class="verify-lookup"></i>
@@ -230,7 +252,7 @@
               <summary class="verify-group-summary">Vendor</summary>
               <div class="verify-group-body">
                 <div class="verify-field" data-field="vendor_name">
-                  <label for="vf-vendor_name">Name</label>
+                  <label for="vf-vendor_name"><span class="req">*</span> Name</label>
                   <div class="verify-input-with-icon">
                     <input type="text" id="vf-vendor_name" data-col="vendor_name" class="verify-input" placeholder="">
                     <i data-lucide="search" class="verify-lookup"></i>
@@ -294,7 +316,7 @@
             </div>
 
             <div class="verify-field" data-field="grn">
-              <label for="vf-grn"><span class="req">*</span> GRN</label>
+              <label for="vf-grn">GRN</label>
               <div class="verify-input-with-icon">
                 <input type="text" id="vf-grn" data-col="grn" class="verify-input" placeholder="">
                 <i data-lucide="search" class="verify-lookup"></i>
@@ -302,7 +324,7 @@
             </div>
 
             <div class="verify-field" data-field="grn_total">
-              <label for="vf-grn_total"><span class="req">*</span> GRN Total</label>
+              <label for="vf-grn_total">GRN Total</label>
               <div class="verify-input-with-icon">
                 <input type="text" id="vf-grn_total" data-col="grn_total" class="verify-input" placeholder="">
                 <i data-lucide="search" class="verify-lookup"></i>
@@ -310,7 +332,7 @@
             </div>
 
             <div class="verify-field" data-field="posting_date">
-              <label for="vf-posting_date"><span class="req">*</span> Posting Date</label>
+              <label for="vf-posting_date">Posting Date</label>
               <input type="text" id="vf-posting_date" data-col="posting_date" class="verify-input" placeholder="YYYY-MM-DD">
             </div>
 
@@ -502,7 +524,8 @@
               <label for="gemini-model-select">Gemini Model</label>
               <select id="gemini-model-select" class="settings-select">
                 <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite — cheaper / faster</option>
-                <option value="gemini-3.5-flash" selected>gemini-3.5-flash — best for dense & scanned invoices</option>
+                <option value="gemini-3.5-flash">gemini-3.5-flash — previous Flash</option>
+                <option value="gemini-3.6-flash" selected>gemini-3.6-flash — Bogel scanned invoices (Recommended)</option>
               </select>
             </div>
             <button type="button" class="btn btn-secondary" id="btn-test-gemini" style="align-self: flex-end; height: 38px; margin-bottom: 0px; margin-left: 8px; border-radius: 8px;">
@@ -555,6 +578,6 @@
     });
   </script>
   
-  <script src="app.js?v=15"></script>
+  <script src="app.js?v=21"></script>
 </body>
 </html>

@@ -410,16 +410,23 @@ html, body {
   font-size: 0.75rem;
 }
 
-/* Optional PDF Page Range Selector */
+/* Optional PDF Page Range Selector — toolbar strip (never overlays preview) */
+.viewer-page-range {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border-glass);
+  background: var(--surface-header);
+}
+
+.viewer-page-range[hidden] {
+  display: none !important;
+}
+
 .page-range-row {
-  position: relative;
-  z-index: 1;
   display: flex;
   align-items: flex-end;
   flex-wrap: wrap;
   gap: 0.6rem;
-  padding: 0.9rem 1.5rem 1.25rem;
-  border-top: 1px solid var(--border-glass);
+  padding: 0.55rem 0.85rem;
   cursor: default;
 }
 
@@ -1850,6 +1857,24 @@ html[data-theme="dark"] .thumb-list {
   height: 15px;
 }
 
+.viewer-upload-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.3rem;
+  cursor: pointer;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  color: inherit;
+  line-height: 1;
+}
+
+.viewer-upload-label i {
+  width: 15px;
+  height: 15px;
+}
+
 .viewer-divider {
   width: 1px;
   height: 20px;
@@ -1871,6 +1896,7 @@ html[data-theme="dark"] .thumb-list {
   flex: 1;
   min-height: 0;
   overflow: auto;
+  position: relative;
   background:
     linear-gradient(135deg, hsla(210, 15%, 88%, 0.35) 25%, transparent 25%),
     linear-gradient(225deg, hsla(210, 15%, 88%, 0.35) 25%, transparent 25%),
@@ -1904,21 +1930,30 @@ html[data-theme="dark"] .viewer-stage {
   padding: 2rem;
   cursor: pointer;
   background: var(--bg-secondary);
+  z-index: 1;
 }
 
-.viewer-empty .page-range-row {
-  max-width: 420px;
-  margin-top: 1rem;
-  border-top: 1px solid var(--border-glass);
-  justify-content: center;
+.viewer-empty[hidden] {
+  display: none !important;
+  pointer-events: none;
 }
 
 .viewer-canvas-wrap {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
   display: flex;
   justify-content: center;
-  align-items: flex-start;
-  padding: 1.25rem;
+  align-items: center;
+  padding: 1rem;
+  overflow: auto;
+  width: 100%;
   min-height: 100%;
+  box-sizing: border-box;
+}
+
+.viewer-canvas-wrap[hidden] {
+  display: none !important;
 }
 
 .viewer-canvas-wrap canvas,
@@ -1926,10 +1961,12 @@ html[data-theme="dark"] .viewer-stage {
   max-width: none;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
   background: #fff;
+  flex-shrink: 0;
 }
 
 .viewer-text-preview {
-  width: min(720px, 100%);
+  width: min(900px, 100%);
+  max-height: calc(100% - 2rem);
   margin: 0 auto;
   padding: 1.25rem;
   background: #fff;
@@ -1941,6 +1978,7 @@ html[data-theme="dark"] .viewer-stage {
   word-break: break-word;
   box-shadow: 0 8px 32px rgba(0, 0, 0, 0.18);
   border-radius: 4px;
+  overflow: auto;
 }
 
 .viewer-panel .progress-overlay {
@@ -1970,8 +2008,146 @@ html[data-theme="dark"] .viewer-stage {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.55rem;
+  flex-wrap: wrap;
   margin-bottom: 0.55rem;
+}
+
+.extraction-metrics-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 0.35rem;
+  min-width: 0;
+  cursor: default;
+}
+
+.extraction-metric {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.25rem 0.45rem 0.25rem 0.3rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-glass);
+  background: var(--surface-soft);
+  min-width: 0;
+}
+
+.extraction-metric-ring {
+  width: 38px;
+  height: 38px;
+}
+
+.extraction-metric-ring span {
+  font-size: 0.66rem;
+}
+
+.extraction-score-wrap {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.25rem 0.5rem 0.25rem 0.35rem;
+  border-radius: 10px;
+  border: 1px solid var(--border-glass);
+  background: var(--surface-soft);
+  min-width: 0;
+  cursor: default;
+}
+
+.extraction-score-ring {
+  --score-pct: 0;
+  --score-color: hsl(210, 14%, 62%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  background: conic-gradient(
+    var(--score-color) calc(var(--score-pct) * 1%),
+    hsl(210, 14%, 82%) 0
+  );
+}
+
+html[data-theme="dark"] .extraction-score-ring {
+  background: conic-gradient(
+    var(--score-color) calc(var(--score-pct) * 1%),
+    hsl(222, 18%, 24%) 0
+  );
+}
+
+.extraction-score-ring::before {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--surface-header);
+}
+
+.extraction-score-ring span {
+  position: relative;
+  z-index: 1;
+  font-size: 0.72rem;
+  font-weight: 800;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.extraction-score-wrap.score-high,
+.extraction-metric.score-high {
+  border-color: hsla(145, 65%, 42%, 0.45);
+  background: hsla(145, 65%, 42%, 0.08);
+}
+
+.extraction-score-wrap.score-high .extraction-score-ring,
+.extraction-metric.score-high .extraction-score-ring {
+  --score-color: hsl(145, 65%, 42%);
+}
+
+.extraction-score-wrap.score-mid,
+.extraction-metric.score-mid {
+  border-color: hsla(38, 92%, 50%, 0.45);
+  background: hsla(38, 92%, 50%, 0.08);
+}
+
+.extraction-score-wrap.score-mid .extraction-score-ring,
+.extraction-metric.score-mid .extraction-score-ring {
+  --score-color: hsl(38, 92%, 48%);
+}
+
+.extraction-score-wrap.score-low,
+.extraction-metric.score-low {
+  border-color: hsla(0, 72%, 50%, 0.4);
+  background: hsla(0, 72%, 50%, 0.08);
+}
+
+.extraction-score-wrap.score-low .extraction-score-ring,
+.extraction-metric.score-low .extraction-score-ring {
+  --score-color: hsl(0, 72%, 52%);
+}
+
+.extraction-score-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.extraction-score-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  line-height: 1.1;
+}
+
+.extraction-score-breakdown {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.25;
+  white-space: nowrap;
 }
 
 .verify-header h2 {

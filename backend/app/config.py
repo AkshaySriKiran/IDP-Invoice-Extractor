@@ -18,7 +18,7 @@ def default_gemini_key() -> str:
 
 
 def default_gemini_model() -> str:
-    return os.getenv("GEMINI_MODEL", "gemini-3.5-flash").strip() or "gemini-3.5-flash"
+    return os.getenv("GEMINI_MODEL", "gemini-3.6-flash").strip() or "gemini-3.6-flash"
 
 
 def default_ollama_url() -> str:

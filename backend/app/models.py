@@ -54,6 +54,8 @@ class ExtractMeta(BaseModel):
     pages_total: int = 0
     pages_processed: int = 0
     invoice_count: int = 0
+    ocr_confidence: Optional[int] = None
+    model_accuracy: Optional[int] = None
     warnings: list[str] = Field(default_factory=list)
 
 
@@ -73,7 +75,7 @@ class ExtractOptions(BaseModel):
     engine: EngineMode = "gemini"
     parse_strategy: ParseStrategy = "ocr"
     gemini_api_key: Optional[str] = None
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.6-flash"
     ollama_url: str = "http://localhost:11434"
     ollama_model: str = ""
     page_start: Optional[int] = None

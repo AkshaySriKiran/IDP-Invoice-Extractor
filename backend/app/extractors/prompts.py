@@ -1,7 +1,22 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
+
+
+def _load_bogel_hints() -> dict[str, Any]:
+    candidates = [
+        Path(__file__).resolve().parents[3] / "bogel_extraction_hints.json",
+        Path(__file__).resolve().parents[2] / "bogel_extraction_hints.json",
+    ]
+    for path in candidates:
+        if path.is_file():
+            try:
+                return json.loads(path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                continue
+    return {}
 
 
 def build_extraction_prompt(
@@ -10,6 +25,8 @@ def build_extraction_prompt(
     learned_patterns: list[dict[str, Any]] | None = None,
 ) -> str:
     is_ocr_vision = "OCR VISION EXTRACTION" in str(text or "").upper()
+    bogel = _load_bogel_hints()
+    bogel_section = str(bogel.get("prompt_section") or "").strip()
     prompt = f"""You are an expert AP / commercial invoice parser for oil & gas and industrial operations.
 Your task is to analyze the scanned invoice / commercial document below and extract only what is actually printed or written on the document.
 
@@ -56,8 +73,17 @@ Prefer completeness of real line rows. Do NOT invent values.
 
 Response MUST be strictly valid JSON (and only JSON).
 
+CONFIDENCE METRICS (required):
+Include a top-level "metrics" object assessing this page:
+- ocr_confidence (0-100): How clearly you could read the document — scan quality, blur, handwriting legibility, cropping. Use 90+ for crisp digital text, 70-89 for readable scans, 50-69 for noisy/partial, below 50 for very poor.
+- model_accuracy (0-100): Your confidence that extracted field values match what is actually printed — penalize guessed or uncertain values. Empty fields do not reduce this score.
+
 Example Output Structure:
 {
+  "metrics": {
+    "ocr_confidence": 82,
+    "model_accuracy": 91
+  },
   "invoices": [
     {
       "vendor_name": "EXAMPLE_VENDOR_DO_NOT_COPY",
@@ -92,6 +118,11 @@ Example Output Structure:
   ]
 }
 """
+    if bogel_section:
+        prompt += f"\n{bogel_section}\n"
+    if doc_name:
+        prompt += f"\nDocument file name (type hint): {doc_name}\n"
+
     patterns = learned_patterns or []
     if patterns:
         prompt += (
@@ -102,6 +133,4 @@ Example Output Structure:
         )
 
     prompt += f'\n\nText to parse:\n"""\n{text}\n"""'
-    # doc_name reserved for future title defaults
-    _ = doc_name
     return prompt

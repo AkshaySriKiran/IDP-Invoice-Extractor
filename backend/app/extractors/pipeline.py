@@ -5,6 +5,7 @@ from typing import Any, Callable, Optional
 
 from ..models import ExtractMeta, ExtractOptions, ExtractResponse, InvoiceLine, PageText
 from ..pdf_utils import extract_image_page, extract_pdf_pages, extract_txt_chunks
+from .bogel_normalize import normalize_invoice_rows
 from .gemini import run_gemini_extractor
 from .ollama import run_ollama_extractor
 
@@ -21,7 +22,7 @@ async def _extract_page(
     *,
     image_b64: Optional[str] = None,
     mime_type: str = "image/jpeg",
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     if options.engine == "ollama":
         return await run_ollama_extractor(
             page_text,
@@ -95,10 +96,10 @@ async def extract_document(
         nonlocal processed
         text_for_llm = payload.text or ("OCR VISION EXTRACTION" if payload.image_b64 else "")
         if not text_for_llm.strip() and not payload.image_b64:
-            return []
+            return {"rows": [], "metrics": {}}
         async with sem:
             try:
-                rows = await _extract_page(
+                page_result = await _extract_page(
                     text_for_llm if text_for_llm.strip() else "OCR VISION EXTRACTION",
                     filename,
                     payload.page_num,
@@ -108,17 +109,29 @@ async def extract_document(
                 )
             except Exception as err:  # noqa: BLE001
                 warnings.append(f"Page {payload.page_num}: {err}")
-                rows = []
+                page_result = {"rows": [], "metrics": {}}
             processed += 1
             if on_progress:
                 on_progress(f"Processed page {processed}/{total}", processed / total)
-            return rows
+            return page_result
 
     results = await asyncio.gather(*[worker(p) for p in page_payloads])
-    for rows in results:
-        all_invoices.extend(rows or [])
+    ocr_scores: list[int] = []
+    accuracy_scores: list[int] = []
+    for page_result in results:
+        rows = page_result.get("rows") if isinstance(page_result, dict) else page_result
+        metrics = page_result.get("metrics") if isinstance(page_result, dict) else {}
+        for row in rows or []:
+            all_invoices.append(row)
+        if isinstance(metrics, dict):
+            if metrics.get("ocr_confidence") is not None:
+                ocr_scores.append(int(metrics["ocr_confidence"]))
+            if metrics.get("model_accuracy") is not None:
+                accuracy_scores.append(int(metrics["model_accuracy"]))
 
     # Stable page order + reindex
+    all_invoices = normalize_invoice_rows(all_invoices, filename)
+
     all_invoices.sort(
         key=lambda r: (
             int(r["page"]) if str(r.get("page", "")).isdigit() else 10**9,
@@ -139,6 +152,8 @@ async def extract_document(
             pages_total=total,
             pages_processed=processed,
             invoice_count=len(all_invoices),
+            ocr_confidence=round(sum(ocr_scores) / len(ocr_scores)) if ocr_scores else None,
+            model_accuracy=round(sum(accuracy_scores) / len(accuracy_scores)) if accuracy_scores else None,
             warnings=warnings,
         ),
     )

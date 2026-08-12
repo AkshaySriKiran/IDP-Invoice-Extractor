@@ -221,30 +221,112 @@ def parse_model_json_response(raw_response_text: str) -> dict[str, Any]:
     raise last_err or ValueError("Unable to parse model JSON response")
 
 
+def _clamp_pct(value: Any) -> int | None:
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num != num:  # NaN
+        return None
+    return max(0, min(100, round(num)))
+
+
+def compute_grounding_accuracy(rows: list[dict[str, Any]], source_text: str) -> int | None:
+    source = str(source_text or "")
+    if not source.strip() or not rows:
+        return None
+
+    scored = 0
+    grounded = 0
+    probe_cols = (
+        "vendor_name",
+        "invoice_number",
+        "invoice_date",
+        "grand_total",
+        "description",
+        "quantity",
+        "unit_price",
+        "line_amount",
+        "po_number",
+        "buyer_name",
+    )
+    for row in rows:
+        for col in probe_cols:
+            val = sanitize_val(row.get(col))
+            if not val:
+                continue
+            scored += 1
+            if is_text_grounded_in_source(val, source):
+                grounded += 1
+    if scored == 0:
+        return None
+    return max(0, min(100, round((grounded / scored) * 100)))
+
+
+def compute_ocr_confidence_fallback(*, has_image: bool, source_text: str) -> int:
+    native_len = len(str(source_text or "").strip())
+    if has_image:
+        if native_len >= 120:
+            return 88
+        if native_len >= 40:
+            return 78
+        return 68
+    if native_len >= 800:
+        return 98
+    if native_len >= 200:
+        return 90
+    if native_len >= 80:
+        return 82
+    return max(45, min(75, 45 + native_len // 2))
+
+
+def extract_metrics_block(result_json: dict[str, Any]) -> dict[str, Any]:
+    metrics_raw = result_json.get("metrics") if isinstance(result_json, dict) else None
+    if not isinstance(metrics_raw, dict):
+        return {}
+    return metrics_raw
+
+
 def process_raw_model_response(
     raw_response_text: str,
     page_num: int,
     *,
     has_image: bool,
     source_text: str = "",
-) -> list[dict[str, Any]]:
+) -> dict[str, Any]:
     result_json = parse_model_json_response(raw_response_text)
     invoices_raw = result_json.get("invoices") if isinstance(result_json, dict) else None
     if not isinstance(invoices_raw, list):
-        return []
+        invoices_raw = []
 
     rows = [map_invoice_row(item if isinstance(item, dict) else {}, page_num) for item in invoices_raw]
     rows = [r for r in rows if is_clean_invoice_row(r)]
 
-    if not has_image:
-        source = str(source_text or "")
-        if source.strip():
-            rows = [
-                r
-                for r in rows
-                if is_text_grounded_in_source(
-                    f"{r.get('vendor_name')} {r.get('invoice_number')} {r.get('description')} {r.get('grand_total')}",
-                    source,
-                )
-            ]
-    return rows
+    source = str(source_text or "")
+    if not has_image and source.strip():
+        rows = [
+            r
+            for r in rows
+            if is_text_grounded_in_source(
+                f"{r.get('vendor_name')} {r.get('invoice_number')} {r.get('description')} {r.get('grand_total')}",
+                source,
+            )
+        ]
+
+    metrics_raw = extract_metrics_block(result_json if isinstance(result_json, dict) else {})
+    ocr_confidence = _clamp_pct(metrics_raw.get("ocr_confidence"))
+    model_accuracy = _clamp_pct(metrics_raw.get("model_accuracy"))
+
+    if model_accuracy is None and source.strip():
+        model_accuracy = compute_grounding_accuracy(rows, source)
+    if ocr_confidence is None:
+        ocr_confidence = compute_ocr_confidence_fallback(has_image=has_image, source_text=source)
+
+    return {
+        "rows": rows,
+        "metrics": {
+            "ocr_confidence": ocr_confidence,
+            "model_accuracy": model_accuracy,
+            "page": page_num,
+        },
+    }

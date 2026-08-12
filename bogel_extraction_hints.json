@@ -1,0 +1,23 @@
+{
+  "prompt_section": "BOGEL / ABBYY SAMPLE INVOICE GUIDE (oil & gas AP — scanned PDFs):\nThese documents are almost always IMAGE-ONLY (no text layer). Read the page image carefully.\n\nDocument families in this corpus:\n- Fuel AGO / PMS: fuel station vendor, invoice/receipt number, date, Customer PO, litres/qty, unit price, VAT, grand total (often NGN). Put fuel grade (AGO/PMS) in description.\n- Manual written invoices: handwritten invoice number, amounts, vendor stamp — capture number/date/total even if handwritten.\n- Multi-Currency Payment: extract BOTH currency amounts (USD + NGN) into notes; set primary currency on lines.\n- PO Advance Request: PO number, advance %, beneficiary, bank details, total advance amount.\n- Salary Non-Nipex: pay period in project_context or notes; each payee as a line (description = name/role, line_amount = net pay).\n\nLabel aliases to scan on the page:\n- invoice_number: Invoice No, Inv No, C/I No, Receipt No, NO., Tax Invoice No\n- invoice_date: Date, Invoice Date, Dated\n- po_number: Customer PO, Purchase Order, P.O., PO No, Order No, Cust PO\n- buyer_name: Bill To, Customer, To:, Diverted To, Requester company\n- reference_no: Ref No, Waybill, Way Bill, Delivery Note\n- project_context: Rig, Well, Job No, Field, Location, Billing Period, Diverted To\n- grand_total: Total, Amount Due, Net Amount, Grand Total, Total Due\n- vat_amount: VAT, Tax, WHT\n- bank_details: Bank name + account number (+ branch if shown)\n\nCompleteness rules for SCORED fields:\n- Always try to fill: vendor_name, invoice_number, invoice_date, grand_total, currency, po_number (when any PO label exists), buyer_name, description, quantity, unit_price, line_amount on EVERY real line row.\n- lookup_po: copy po_number when PO is printed but LookUpPO label is absent.\n- posting_date: copy invoice_date when posting date is not separately printed.\n- invoice_type: infer only from document title (Fuel AGO, Fuel PMS, Salary, PO Advance, etc.) — not ERP codes.\n- company_code, business_unit, vendor_id, grn, grn_total: leave \"\" unless explicitly printed (do not invent SPDC codes or GRN numbers).",
+  "filename_type_map": {
+    "ago": "Fuel AGO",
+    "pms": "Fuel PMS",
+    "manual": "Manual Written Invoice",
+    "multi-ccy": "Multi-Currency Payment",
+    "multi": "Multi-Currency Payment",
+    "advance": "PO Advance Request",
+    "salary": "Salary Non-Nipex"
+  },
+  "header_merge_fields": [
+    "vendor_name", "vendor_address", "vendor_country", "vendor_id",
+    "invoice_number", "invoice_date", "due_date", "posting_date",
+    "buyer_name", "po_number", "lookup_po", "reference_no", "project_context",
+    "currency", "vat_amount", "grand_total", "bank_details", "payment_terms",
+    "invoice_type", "notes", "company_code", "business_unit", "grn", "grn_total"
+  ],
+  "derived_fields": {
+    "lookup_po_from_po_number": true,
+    "posting_date_from_invoice_date": true
+  }
+}
